@@ -185,7 +185,7 @@ app.use((err, req, res, next) => {
 	} else if (err.name === "ValidationError") {
 		status = 400;
 		message = Object.values(err.errors || {}).map((e) => e.message).join("; ") || message;
-	} else if (err.name === "MongoServerSelectionError" || err.name === "MongooseServerSelectionError") {
+	} else if (err.name === "MongoServerSelectionError" || err.name === "MongooseServerSelectionError" || /buffering timed out/i.test(message)) {
 		status = 503;
 		message = "Database is unreachable. Please try again shortly.";
 	} else if (err.type === "entity.too.large") {
