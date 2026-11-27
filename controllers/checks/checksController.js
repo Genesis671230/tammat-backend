@@ -13,13 +13,7 @@ const { SERVICES } = require('./services.js');
 // Multer helpers
 // ---------------------------------------------------------------------------
 
-const fileFilter = (req, file, cb) => {
-  if (file.mimetype.startsWith('image/') || file.mimetype === 'application/pdf') {
-    cb(null, true);
-  } else {
-    cb(new AppError('Only images and PDF files are allowed.', 400), false);
-  }
-};
+const { imageOrPdfFilter: fileFilter } = require('../../utills/uploadFilter');
 
 // Temp storage used on creation (checkId not yet known)
 const tempStorage = multer.diskStorage({

@@ -98,7 +98,10 @@ router.post('/applications/:id/access', async (req, res) => {
 router.get('/announcements', async (req, res) => {
   try {
     const now = new Date()
-    const list = await Announcement.find({ active: true, $or: [{ startsAt: null }, { startsAt: { $lte: now } }], $or: [{ endsAt: null }, { endsAt: { $gte: now } }] }).sort({ createdAt: -1 }).limit(10)
+    const list = await Announcement.find({ active: true, $and: [ // two `$or` keys in one object silently dropped the start-date filter
+      { $or: [{ startsAt: null }, { startsAt: { $lte: now } }] },
+      { $or: [{ endsAt: null }, { endsAt: { $gte: now } }] },
+    ] }).sort({ createdAt: -1 }).limit(10)
     res.json({ status:'success', data:{ announcements: list }})
   } catch (e) { res.status(500).json({ status:'error', message:e.message }) }
 });

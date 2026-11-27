@@ -56,19 +56,32 @@ class AuthController {
         email,
         password: hashedPassword,
         phoneNumber,
-        role: role || 'user',
+        role: 'user',
         deleted: false,
       };
 
+      // SECURITY: the public signup used to trust `role` from the body, so anyone could
+      // register as 'amer' or 'admin' and read every customer's documents.
+      // Elevated roles may now only be granted by an authenticated admin.
+      if (role && role !== 'user') {
+        let requester = null;
+        try {
+          const raw = (req.headers.authorization || '').replace(/^Bearer /, '');
+          if (raw) requester = jwt.verify(raw, process.env.JWT_SECRET || 'your-secret-key-change-in-production');
+        } catch (_) { /* invalid token -> treated as public */ }
+        if (requester?.role !== 'admin' || !['amer', 'admin'].includes(role)) {
+          return res.status(403).json({ success: false, message: 'Only an administrator can create officer accounts.' });
+        }
+        userData.role = role;
+      }
+
 
       // Add role-specific fields
-      if (role === 'amer') {
+      if (userData.role === 'amer') {
         userData.emiratesId = emiratesId;
         userData.passportNumber = passportNumber;
         userData.company = company;
       }
-      console.log(req.body);
-
       // Create user in MongoDB
       const user = new User(userData);
       await user.save();

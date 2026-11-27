@@ -94,6 +94,80 @@ router.post('/webhook', express.raw({ type: 'application/json' }), async (req, r
 });
 
 // User dashboard — list applications
+// ── Bank-transfer receipt upload ────────────────────────────────────────────
+// PaymentStep posted here, but the route never existed (404) — receipts silently failed.
+// Saves the receipt as an application document + a pending bank-transfer payment for officers to confirm.
+{
+  const multer = require('multer');
+  const path = require('path');
+  const fs = require('fs');
+  const VisaApplication = require('../../model/schema/visaApplication');
+  const { imageOrPdfFilter } = require('../../utills/uploadFilter');
+
+  const receiptUpload = multer({
+    storage: multer.diskStorage({
+      destination: (req, file, cb) => {
+        const id = String(req.body.applicationId || req.query.applicationId || '').replace(/[^a-f0-9]/gi, '');
+        if (!id) return cb(Object.assign(new Error('applicationId is required'), { statusCode: 400 }));
+        const dir = path.join(__dirname, '../../uploads/applications', id);
+        try { fs.mkdirSync(dir, { recursive: true }); cb(null, dir); } catch (e) { cb(e); }
+      },
+      filename: (req, file, cb) =>
+        cb(null, `payment_receipt-${Date.now()}-${Math.round(Math.random() * 1e9)}${path.extname(file.originalname).toLowerCase()}`),
+    }),
+    fileFilter: imageOrPdfFilter,
+    limits: { fileSize: 10 * 1024 * 1024 },
+  });
+
+  router.post('/upload-receipt', auth, receiptUpload.single('receipt'), async (req, res, next) => {
+    try {
+      if (!req.file) return res.status(400).json({ success: false, message: 'No receipt file received. Please choose a JPG, PNG or PDF.' });
+      const applicationId = req.body.applicationId;
+      const application = await VisaApplication.findById(applicationId);
+      if (!application) {
+        fs.unlink(req.file.path, () => {});
+        return res.status(404).json({ success: false, message: 'Application not found — please restart the application.' });
+      }
+      const userId = String(req.user?._id || req.user?.userId || '');
+      const isOwner = String(application.sponsor?.userId || '') === userId;
+      if (!isOwner && !['admin', 'amer'].includes(req.user?.role)) {
+        fs.unlink(req.file.path, () => {});
+        return res.status(403).json({ success: false, message: 'You can only upload receipts for your own application.' });
+      }
+
+      application.attachments.push({
+        type: 'payment_receipt',
+        label: 'Bank transfer receipt',
+        path: req.file.filename,
+        originalName: req.file.originalname,
+        fileSize: req.file.size,
+        mimeType: req.file.mimetype,
+        status: 'pending',
+      });
+      const att = application.attachments[application.attachments.length - 1];
+      const amount = Number(req.body.amount);
+      application.payments.push({
+        type: 'application_fee',
+        amount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+        currency: 'AED',
+        description: 'Bank transfer — receipt uploaded by customer, awaiting verification',
+        status: 'pending',
+        paymentMethod: 'bank_transfer',
+        receiptUrl: `/api/v1/visa/${application._id}/attachments/${att._id}/download`,
+        paidBy: req.user?._id,
+      });
+      application.history.push({ action: 'payment_receipt_uploaded', by: userId, note: 'Bank transfer receipt uploaded' });
+      await application.save();
+
+      try { req.app.get('wsServer')?.broadcast?.('amer', 'payment_receipt_uploaded', { applicationId: application._id }); } catch (_) { /* non-blocking */ }
+
+      res.status(200).json({ success: true, status: 'success', data: { attachmentId: att._id, receiptUrl: application.payments[application.payments.length - 1].receiptUrl } });
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
 router.get('/mine', auth, async (req, res) => {
   const applications = await Application.find({ userId: req.user._id })
     .sort({ createdAt: -1 })

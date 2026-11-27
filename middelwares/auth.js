@@ -37,5 +37,22 @@ const requireRole = (...roles) => (req, res, next) => {
   next();
 };
 
+// Attaches req.user when a valid token is present, but never rejects the request.
+const optionalAuth = (req, res, next) => {
+  const authHeader = req.headers.authorization || "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : authHeader;
+  if (!token) return next();
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || "your-secret-key-change-in-production");
+    req.user = decoded;
+    req.user._id = decoded.userId;
+  } catch (_) {
+    // invalid/expired token on a public route: continue anonymously
+  }
+  next();
+};
+
 module.exports = auth;
 module.exports.requireRole = requireRole;
+module.exports.optionalAuth = optionalAuth;
+module.exports.protect = auth;
