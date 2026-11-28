@@ -3,6 +3,25 @@ const { getServiceById } = require('./catalogLoader');
 const VisaApplication = require('../model/schema/visaApplication');
 const ChatMessage = require('../model/schema/chatMessage');
 
+function resolveAIConfig() {
+  const env = process.env;
+  if (env.AI_API_KEY) {
+    return {
+      provider: env.AI_PROVIDER || (env.AI_BASE_URL ? 'custom' : 'openai'),
+      apiKey: env.AI_API_KEY,
+      baseURL: env.AI_BASE_URL || undefined,
+      model: env.AI_MODEL || 'gpt-4o-mini',
+    };
+  }
+  if (env.OPENAI_API_KEY) {
+    return { provider: 'openai', apiKey: env.OPENAI_API_KEY, baseURL: undefined, model: env.AI_MODEL || 'gpt-4o-mini' };
+  }
+  if (env.DEEPSEEK_API_KEY) {
+    return { provider: 'deepseek', apiKey: env.DEEPSEEK_API_KEY, baseURL: 'https://api.deepseek.com', model: env.AI_MODEL || 'deepseek-chat' };
+  }
+  return { provider: 'none', apiKey: null, model: null };
+}
+
 class OpenAIService {
   constructor() {
     this.client = null;
@@ -10,19 +29,42 @@ class OpenAIService {
     this.maxRetries = 3;
     this.baseDelayMs = 500;
     
-    if (process.env.OPENAI_API_KEY) {
+    // Provider-agnostic config. Any OpenAI-compatible API works (OpenAI, DeepSeek, OpenRouter, ...).
+    //   AI_API_KEY / AI_BASE_URL / AI_MODEL take priority; falls back to OPENAI_API_KEY, then DEEPSEEK_API_KEY.
+    const cfg = resolveAIConfig();
+    this.provider = cfg.provider;
+    this.model = cfg.model;
+    this.verified = null; // null = not checked yet, true/false after verify()
+    this.lastError = null;
+
+    if (cfg.apiKey) {
       try {
-        this.client = new OpenAI({
-          apiKey: process.env.OPENAI_API_KEY
-        });
+        this.client = new OpenAI({ apiKey: cfg.apiKey, ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}) });
         this.isEnabled = true;
-        console.log('OpenAI service initialized');
+        console.log(`AI service configured: provider=${cfg.provider} model=${cfg.model}`);
       } catch (error) {
-        console.error('Failed to initialize OpenAI:', error);
+        console.error('Failed to initialize AI client:', error);
       }
     } else {
-      console.log('OpenAI API key not found - AI features disabled');
+      console.log('No AI API key found (AI_API_KEY / OPENAI_API_KEY / DEEPSEEK_API_KEY) - AI features disabled');
     }
+  }
+
+  // Makes one tiny request so startup logs and /health tell the truth about AI
+  // (an invalid/revoked key or empty balance otherwise looks "Enabled").
+  async verify() {
+    if (!this.isEnabled) { this.verified = false; return false; }
+    try {
+      await this.client.chat.completions.create({
+        model: this.model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1,
+      });
+      this.verified = true;
+      this.lastError = null;
+    } catch (err) {
+      this.verified = false;
+      this.lastError = `${err?.status || ''} ${err?.message || err}`.trim().slice(0, 200);
+    }
+    return this.verified;
   }
 
   // Basic sleep helper
@@ -63,7 +105,7 @@ class OpenAIService {
       return { content: null, raw: null };
     }
     const {
-      model = 'gpt-4',
+      model = this.model,
       max_tokens = 500,
       temperature = 0.7,
       presence_penalty = 0.1,
@@ -136,7 +178,7 @@ Price Range: ${service.prices?.map(p => `${p.PriceAmount} ${p.PriceCurrency} (${
 
       // Generate response with retry
       const { content: response } = await this.chatComplete(messages, {
-        model: 'gpt-4',
+        model: this.model,
         max_tokens: 500,
         temperature: 0.7,
         presence_penalty: 0.1,
@@ -227,7 +269,7 @@ Respond with a JSON array of service recommendations with reasoning.`;
 
       const { content: response } = await this.chatComplete([
         { role: 'user', content: prompt }
-      ], { model: 'gpt-4', max_tokens: 300, temperature: 0.3 });
+      ], { model: this.model, max_tokens: 300, temperature: 0.3 });
       
       try {
         return JSON.parse(response);
@@ -273,7 +315,7 @@ Format as a structured checklist.`;
 
       const { content } = await this.chatComplete([
         { role: 'user', content: prompt }
-      ], { model: 'gpt-4', max_tokens: 600, temperature: 0.3 });
+      ], { model: this.model, max_tokens: 600, temperature: 0.3 });
 
       return content;
 
@@ -313,7 +355,7 @@ Be specific and actionable in your analysis.`;
 
       const { content } = await this.chatComplete([
         { role: 'user', content: prompt }
-      ], { model: 'gpt-4', max_tokens: 400, temperature: 0.3 });
+      ], { model: this.model, max_tokens: 400, temperature: 0.3 });
 
       return content;
 
@@ -347,7 +389,7 @@ Keep it concise but informative, and maintain a reassuring tone.`;
 
       const { content } = await this.chatComplete([
         { role: 'user', content: prompt }
-      ], { model: 'gpt-4', max_tokens: 300, temperature: 0.4 });
+      ], { model: this.model, max_tokens: 300, temperature: 0.4 });
 
       return content || `Your application status has been updated from ${oldStatus} to ${newStatus}.`;
 
@@ -366,7 +408,10 @@ Keep it concise but informative, and maintain a reassuring tone.`;
   getUsageStats() {
     return {
       isEnabled: this.isEnabled,
-      model: 'gpt-4',
+      verified: this.verified,
+      provider: this.provider,
+      lastError: this.lastError,
+      model: this.model,
       features: [
         'chat_assistance',
         'service_recommendations',
@@ -399,6 +444,9 @@ module.exports = {
     openaiService.explainStatusUpdate(oldStatus, newStatus, serviceType),
   
   isAvailable: () => openaiService.isAvailable(),
+  verify: () => openaiService.verify(),
+  getClient: () => openaiService.client,
+  getModel: () => openaiService.model,
   
   getUsageStats: () => openaiService.getUsageStats()
 }; 

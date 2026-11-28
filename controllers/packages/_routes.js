@@ -4,14 +4,13 @@ const fs = require('fs');
 const router = express.Router();
 const ctrl = require('./packageApplicationController');
 
-// ---- Auth middleware (adjust the require path to your project) ----
-let protect = (req, res, next) => next();
-let optionalAuth = (req, res, next) => next();
-try {
-  const auth = require('../../middleware/auth');
-  protect = auth.protect || protect;
-  optionalAuth = auth.optionalAuth || auth.softAuth || optionalAuth;
-} catch (_) {}
+// ---- Auth middleware ----
+// NOTE: the folder is "middelwares" (sic). The old require('../../middleware/auth')
+// silently failed, leaving every route below — including admin ones — unprotected.
+const auth = require('../../middelwares/auth');
+const protect = auth.protect;
+const optionalAuth = auth.optionalAuth;
+const staffOnly = [protect, auth.requireRole('amer', 'admin')];
 
 // ---- Multer: ensure the upload dir EXISTS (this was the silent-fail bug) ----
 const UPLOAD_DIR = path.join(__dirname, '../../uploads/packages');
@@ -34,10 +33,7 @@ try {
         cb(null, `${file.fieldname}-${Date.now()}-${Math.round(Math.random() * 1e9)}${path.extname(file.originalname)}`),
     }),
     limits: { fileSize: 10 * 1024 * 1024 },
-    fileFilter: (req, file, cb) =>
-      file.mimetype.startsWith('image/') || file.mimetype === 'application/pdf'
-        ? cb(null, true)
-        : cb(new Error('Only images and PDFs allowed'), false),
+    fileFilter: require('../../utills/uploadFilter').imageOrPdfFilter,
   });
 } catch (_) {}
 
@@ -51,10 +47,10 @@ router.get('/me/list', protect, ctrl.getMyPackageApplications);
 router.post('/:id/comments', protect, ctrl.addPackageComment);
 
 // ---- Admin / Amer ----
-router.get('/', protect, ctrl.listPackageApplications);
-router.patch('/:id/status', protect, ctrl.updatePackageStatus);
-router.post('/:id/request-documents', protect, ctrl.requestPackageDocuments);
-router.patch('/:id/payment', protect, ctrl.updatePackagePayment);
+router.get('/', ...staffOnly, ctrl.listPackageApplications);
+router.patch('/:id/status', ...staffOnly, ctrl.updatePackageStatus);
+router.post('/:id/request-documents', ...staffOnly, ctrl.requestPackageDocuments);
+router.patch('/:id/payment', ...staffOnly, ctrl.updatePackagePayment);
 router.get('/:id/documents/:docId/download', protect, ctrl.downloadPackageDocument);
 
 module.exports = router;

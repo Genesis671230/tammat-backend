@@ -13,6 +13,18 @@ const supabase = createClient(supabaseUrl, supabaseKey);
 // JWT secret
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
 
+
+// Turn infrastructure failures into a message the user (and support) can act on.
+const isDbDown = (e) => /buffering timed out|ServerSelection|ECONNREFUSED|connection timed out/i.test(`${e?.name} ${e?.message}`);
+const serverError = (res, error, context) => {
+  const errorId = Math.random().toString(36).slice(2, 10).toUpperCase();
+  console.error(`[ERROR ${errorId}] ${context}:`, error);
+  if (isDbDown(error)) {
+    return res.status(503).json({ success: false, message: 'Our database is temporarily unreachable. Please try again in a few minutes.', errorId });
+  }
+  return res.status(500).json({ success: false, message: 'Something went wrong on our side. Please try again.', errorId });
+};
+
 class AuthController {
   // User Registration
   async signup(req, res) {
@@ -56,19 +68,32 @@ class AuthController {
         email,
         password: hashedPassword,
         phoneNumber,
-        role: role || 'user',
+        role: 'user',
         deleted: false,
       };
 
+      // SECURITY: the public signup used to trust `role` from the body, so anyone could
+      // register as 'amer' or 'admin' and read every customer's documents.
+      // Elevated roles may now only be granted by an authenticated admin.
+      if (role && role !== 'user') {
+        let requester = null;
+        try {
+          const raw = (req.headers.authorization || '').replace(/^Bearer /, '');
+          if (raw) requester = jwt.verify(raw, process.env.JWT_SECRET || 'your-secret-key-change-in-production');
+        } catch (_) { /* invalid token -> treated as public */ }
+        if (requester?.role !== 'admin' || !['amer', 'admin'].includes(role)) {
+          return res.status(403).json({ success: false, message: 'Only an administrator can create officer accounts.' });
+        }
+        userData.role = role;
+      }
+
 
       // Add role-specific fields
-      if (role === 'amer') {
+      if (userData.role === 'amer') {
         userData.emiratesId = emiratesId;
         userData.passportNumber = passportNumber;
         userData.company = company;
       }
-      console.log(req.body);
-
       // Create user in MongoDB
       const user = new User(userData);
       await user.save();
@@ -104,12 +129,7 @@ class AuthController {
 
      return;
     } catch (error) {
-      console.error('Signup error:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'Signup error');
     }
   }
 
@@ -179,12 +199,7 @@ class AuthController {
       });
 
     } catch (error) {
-      console.error('Signin error:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'Signin error');
     }
   }
 
@@ -245,12 +260,7 @@ class AuthController {
       });
 
     } catch (error) {
-      console.error('Forgot password error:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'Forgot password error');
     }
   }
 
@@ -312,11 +322,7 @@ class AuthController {
           message: 'Invalid reset token'
         });
       }
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'Reset password error');
     }
   }
 
@@ -369,8 +375,7 @@ class AuthController {
 
       return res.status(200).json({ success: true, message: 'OTP sent' });
     } catch (error) {
-      console.error('Request OTP error:', error);
-      res.status(500).json({ success: false, message: 'Internal server error' });
+      return serverError(res, error, 'Request OTP error');
     }
   }
 
@@ -416,8 +421,7 @@ class AuthController {
 
       return res.status(200).json({ success: true, message: 'OTP verified', data: { token } });
     } catch (error) {
-      console.error('Verify OTP error:', error);
-      res.status(500).json({ success: false, message: 'Internal server error' });
+      return serverError(res, error, 'Verify OTP error');
     }
   }
 
@@ -440,12 +444,7 @@ class AuthController {
         });
 
     } catch (error) {
-      console.error('Get profile error:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'Get profile error');
     }
   }
 
@@ -480,12 +479,7 @@ class AuthController {
       });
 
     } catch (error) {
-      console.error('Update profile error:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'Update profile error');
     }
   }
 
@@ -530,12 +524,7 @@ class AuthController {
       });
 
     } catch (error) {
-      console.error('Change password error:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'Change password error');
     }
   }
 
@@ -603,12 +592,7 @@ class AuthController {
       });
 
     } catch (error) {
-      console.error('File upload error:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'File upload error');
     }
   }
 
@@ -633,12 +617,7 @@ class AuthController {
       });
 
     } catch (error) {
-      console.error('Get documents error:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'Get documents error');
       }
     }
 
@@ -652,12 +631,7 @@ class AuthController {
         message: 'Logout successful'
       });
     } catch (error) {
-      console.error('Logout error:', error);
-      res.status(500).json({
-        success: false,
-        message: 'Internal server error',
-        error: error.message
-      });
+      return serverError(res, error, 'Logout error');
     }
   }
 

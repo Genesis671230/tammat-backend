@@ -22,14 +22,7 @@ const storage = multer.diskStorage({
   }
 });
 
-const fileFilter = (req, file, cb) => {
-  // Accept images and PDFs
-  if (file.mimetype.startsWith('image/') || file.mimetype === 'application/pdf') {
-    cb(null, true);
-  } else {
-    cb(new AppError('Not an image or PDF! Please upload only images and PDFs.', 400), false);
-  }
-};
+const { imageOrPdfFilter: fileFilter } = require('../../utills/uploadFilter');
 
 const upload = multer({
   storage: storage,
@@ -192,17 +185,23 @@ function normalizeDocType(fieldName) {
     "Police Clearance": "police_clearance",
     "Other": "other"
   };
-  return map[fieldName] || "other"; // fallback to "other"
+  if (map[fieldName]) return map[fieldName];
+  // frontend often sends the snake_case doc id directly (e.g. "sponsored_photo") — keep it
+  const snake = String(fieldName || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+  return snake && snake !== "documents" && snake !== "file" ? snake : "other";
 }
 exports.uploadDocuments = catchAsync(async (req, res, next) => {
   const application = await VisaApplication.findById(req.params.applicationId);
   if (!application) {
     return next(new AppError('No application found with that ID', 404));
   }
-console.log(req.user,"here is req.user");
   // Check if user is the sponsor
-  if (application.sponsor.userId.toString() !== req.user._id.toString()) {
+  const isStaffUser = req.user?.role === 'admin' || req.user?.role === 'amer';
+  if (String(application.sponsor?.userId || '') !== String(req.user?._id || '') && !isStaffUser) {
     return next(new AppError('You are not authorized to upload documents for this application', 403));
+  }
+  if (!req.files || req.files.length === 0) {
+    return next(new AppError('No files received. Please choose an image or PDF to upload.', 400));
   }
 
   const attachments = [];
@@ -1180,12 +1179,14 @@ exports.uploadAdditionalDocument = catchAsync(async (req, res, next) => {
       type: req.body.type || 'additional_document',
       filename: file.filename,
       originalName: file.originalname,
-      path: file.path.replace(/\\/g, '/'),
+      // store the bare filename — downloadAttachment joins it with uploads/applications/<id>/
+      path: file.filename,
       mimeType: file.mimetype,
       fileSize: file.size,
       uploadedAt: new Date(),
       uploadedBy: req.user._id,
-      status: 'pending_review'
+      // 'pending_review' is not in the schema enum and made every save fail with a 500
+      status: 'pending'
     };
     application.attachments.push(doc);
     uploadedDocs.push(doc);

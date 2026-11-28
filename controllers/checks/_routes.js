@@ -34,6 +34,7 @@ const optionalAuth = (req, res, next) => {
 // GET  /                    → authenticated user's own checks
 router.get('/', auth, checksController.getUserChecks);
 
+router.get('/user', auth, checksController.getUserChecks); // empty id from frontend used to hit /:checkId
 router.get('/user/:userId', auth, checksController.getUserChecks);
 // POST /                    → create a new check (auth optional, supports guest)
 router.post(

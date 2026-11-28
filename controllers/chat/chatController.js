@@ -1,5 +1,4 @@
-const OpenAI = require('openai');
-const { chatComplete } = require('../../services/openaiService');
+const { chatComplete, getClient, getModel } = require('../../services/openaiService');
 const catchAsync = require('../../utills/catchAsync');
 const AppError = require('../../utills/appError');
 const multer = require('multer');
@@ -7,9 +6,6 @@ const path = require('path');
 const fs = require('fs');
 const VisaApplication = require('../../model/schema/visaApplication');
 
-const openai = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY
-});
 
 // Helper function to save chat message to database
 const saveChatMessage = async (chatSession, messageData) => {
@@ -102,7 +98,7 @@ exports.processMessage = catchAsync(async (req, res, next) => {
     const { content: response } = await chatComplete([
       { role: 'system', content: systemMessage },
       { role: 'user', content: message }
-    ], { model: 'gpt-4-turbo-preview', temperature: 0.7, max_tokens: 500 });
+    ], { temperature: 0.7, max_tokens: 500 });
 
     // Extract potential actions from AI response
     const actions = [];
@@ -141,11 +137,14 @@ exports.streamMessage = catchAsync(async (req, res, next) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Headers', 'Cache-Control');
+  // (CORS headers come from the global cors() middleware — a hard-coded '*' here overrode them)
 
   // Construct system message based on context
-  let systemMessage = 'You are a helpful AI assistant for UAE visa applications. You provide accurate, helpful information about visa processes, document requirements, and application procedures. ';
+  let systemMessage = 'You are Tammat\'s AI assistant for UAE visa and immigration services. You provide accurate, helpful information about visa processes, document requirements, and application procedures. Reply in the user\'s language; if they write in Arabic, reply in friendly Emirati Arabic. ';
+
+  if (!req.user) {
+    systemMessage += 'The user is browsing Tammat without an account. Keep answers short and practical. After 2-3 exchanges, if they mention a fine, Nawakas, absconding case, or visa cancellation, suggest they sign up and talk to an Amer officer to actually file it. ';
+  }
 
   if (context?.service) {
     systemMessage += `The user is currently applying for a ${context.service.name}. `;
@@ -168,8 +167,8 @@ exports.streamMessage = catchAsync(async (req, res, next) => {
     ];
 
     // Add chat history
-    if (chatHistory && chatHistory.length > 0) {
-      chatHistory.forEach(msg => {
+    if (Array.isArray(chatHistory) && chatHistory.length > 0) {
+      chatHistory.filter(msg => msg && typeof msg.content === 'string' && msg.content.trim()).slice(-10).forEach(msg => {
         messages.push({
           role: msg.type === 'user' ? 'user' : 'assistant',
           content: msg.content
@@ -184,8 +183,10 @@ exports.streamMessage = catchAsync(async (req, res, next) => {
     res.write(`data: ${JSON.stringify({ type: 'connected' })}\n\n`);
 
     // Create streaming response
+    const openai = getClient();
+    if (!openai) throw new AppError('AI assistant is not configured. Please contact support.', 503);
     const stream = await openai.chat.completions.create({
-      model: 'gpt-4o-mini',
+      model: getModel(),
       messages: messages,
       stream: true,
       temperature: 0.7,
@@ -265,11 +266,8 @@ const chatStorage = multer.diskStorage({
 })
 
 const chatFileFilter = (req, file, cb) => {
-  if (file.mimetype.startsWith('image/') || file.mimetype === 'application/pdf' || file.mimetype === 'text/plain') {
-    cb(null, true)
-  } else {
-    cb(new AppError('Unsupported file type', 400), false)
-  }
+  if (file.mimetype === 'text/plain') return cb(null, true)
+  return require('../../utills/uploadFilter').imageOrPdfFilter(req, file, cb)
 }
 
 const chatUpload = multer({ storage: chatStorage, fileFilter: chatFileFilter, limits: { fileSize: 20 * 1024 * 1024 } })
